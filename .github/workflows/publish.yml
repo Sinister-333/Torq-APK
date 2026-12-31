@@ -1,0 +1,51 @@
+name: Publish signed Android APK
+on:
+  push:
+    branches: ['incoming-*']
+permissions:
+  contents: write
+concurrency:
+  group: publish-android
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the Android signature and build number
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^incoming-([1-9][0-9]*)$ ]]
+          code="${BASH_REMATCH[1]}"
+          test -f Torq.apk && test ! -L Torq.apk
+          tools="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          tools="${tools%/*}"
+          cert="$("$tools/apksigner" verify --print-certs Torq.apk | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
+          [[ "$cert" == c6ae5e153fd577c30db2d27334e87b60e7c7d7f95f8be1e3c643b77e79ef8849 ]]
+          package="$("$tools/aapt" dump badging Torq.apk | sed -n '1p')"
+          [[ "$package" == "package: name='io.github.sinister333.muriel' versionCode='$code' "* ]]
+          version="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$package")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-$code$ ]]
+          echo "CODE=$code" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish only Torq.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="android-$CODE"
+          digest="$(sha256sum Torq.apk | cut -d' ' -f1)"
+          releases="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          last="$(jq '[.[] | select(.draft == false) | .tag_name | capture("^android-(?<n>[0-9]+)$").n | tonumber] | max // 0' <<< "$releases")"
+          if (( CODE > last )); then
+            printf 'Open **Torq.apk** on Android 7.0 or later and choose **Install** or **Update**.\n\nSHA-256 `%s`\n' "$digest" > "$RUNNER_TEMP/notes"
+            gh release create "$tag" Torq.apk --target main --latest --title "Torq $VERSION" --notes-file "$RUNNER_TEMP/notes"
+          fi
+          result="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          jq -e --arg hash "sha256:$digest" '(.assets | length) == 1 and .assets[0].name == "Torq.apk" and .assets[0].digest == $hash' <<< "$result"
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
