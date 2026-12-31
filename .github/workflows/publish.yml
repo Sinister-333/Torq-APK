@@ -23,14 +23,16 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^incoming-([1-9][0-9]*)$ ]]
           code="${BASH_REMATCH[1]}"
           test -f Torq.apk && test ! -L Torq.apk
-          tools="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          tools="${tools%/*}"
-          cert="$("$tools/apksigner" verify --print-certs Torq.apk | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
-          [[ "$cert" == c6ae5e153fd577c30db2d27334e87b60e7c7d7f95f8be1e3c643b77e79ef8849 ]]
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -x "$tools/apksigner" && test -x "$tools/aapt"
+          certs="$("$tools/apksigner" verify --print-certs Torq.apk)"
+          cert="$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")"
+          [[ "$cert" == c6ae5e153fd577c30db2d27334e87b60e7c7d7f95f8be1e3c643b77e79ef8849 ]] || { echo "::error::Unexpected certificate"; exit 1; }
           package="$("$tools/aapt" dump badging Torq.apk | sed -n '1p')"
-          [[ "$package" == "package: name='io.github.sinister333.muriel' versionCode='$code' "* ]]
-          version="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$package")"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-$code$ ]]
+          echo "$package"
+          [[ "$package" == "package: name='io.github.sinister333.muriel' versionCode='$code' "* ]] || { echo "::error::Wrong package or version code"; exit 1; }
+          version="$(cut -d "'" -f 6 <<< "$package")"
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+-$code$ ]] || { echo "::error::Unexpected version name"; exit 1; }
           echo "CODE=$code" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Publish only Torq.apk
